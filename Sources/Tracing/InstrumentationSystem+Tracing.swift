@@ -23,6 +23,7 @@ extension InstrumentationSystem {
     ///
     /// - Returns: A ``Tracer`` if one is active, and ``NoOpTracer`` otherwise.
     public static var tracer: any Tracer {
+        Self.multiplexInstrumentDiagnostic.warnOnceIfNeeded(activeInstrument: self.instrument)
         let found: (any Tracer)? =
             (self._findInstrument(where: { $0 is (any Tracer) }) as? (any Tracer))
         return found ?? NoOpTracer()
@@ -36,8 +37,35 @@ extension InstrumentationSystem {
     /// - Returns: A ``Tracer`` if one is active, and ``NoOpTracer`` otherwise.
     @available(*, deprecated, message: "prefer tracer")
     public static var legacyTracer: any LegacyTracer {
+        Self.multiplexInstrumentDiagnostic.warnOnceIfNeeded(activeInstrument: self.instrument)
         let found: (any LegacyTracer)? =
             (self._findInstrument(where: { $0 is (any LegacyTracer) }) as? (any LegacyTracer))
         return found ?? NoOpTracer()
+    }
+
+    private static let multiplexInstrumentDiagnostic = MultiplexInstrumentDiagnostic()
+}
+
+/// Warns once per process when the active instrument is a `MultiplexInstrument` holding more than one
+/// `Tracer` — only the first is ever used for span creation. Points at ``MultiplexTracer`` instead.
+@available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)
+private final class MultiplexInstrumentDiagnostic: @unchecked Sendable {
+    private let lock = ReadWriteLock()
+    private var hasWarned = false
+
+    func warnOnceIfNeeded(activeInstrument: Instrument) {
+        guard let multiplex = activeInstrument as? MultiplexInstrument else { return }
+        let tracerCount = multiplex.count { $0 is (any Tracer) }
+        guard tracerCount > 1 else { return }
+        self.lock.withWriterLock {
+            guard !self.hasWarned else { return }
+            self.hasWarned = true
+            print(
+                "[swift-distributed-tracing] warning: the bootstrapped MultiplexInstrument holds "
+                    + "\(tracerCount) tracers; InstrumentationSystem.tracer only resolves the first of them, "
+                    + "so the rest never create spans through withSpan/startSpan. "
+                    + "Use MultiplexTracer instead to combine multiple tracers correctly."
+            )
+        }
     }
 }

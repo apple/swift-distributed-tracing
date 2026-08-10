@@ -247,6 +247,24 @@ struct GlobalTracingInstrumentationSystemTests {
         #expect(recorded9.operationName == "withSpan-async-instant-isolation-alt")
         #expect(recorded9.kind == .consumer)
     }
+
+    @Test("Bootstrapping a MultiplexInstrument with several tracers still resolves the first for span creation")
+    func multiplexInstrumentWithMultipleTracersStillResolvesFirst() {
+        // Clean state before test
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let first = TestTracer()
+        let second = TestTracer()
+        InstrumentationSystem.bootstrapInternal(MultiplexInstrument([first, second]))
+
+        // Triggers the one-time "use MultiplexTracer instead" diagnostic — asserting here only on the
+        // resolution itself, since the diagnostic's printed text isn't asserted on (would need
+        // platform-specific stdout capture for a best-effort, non-correctness-critical warning).
+        #expect(InstrumentationSystem.tracer as AnyObject === first)
+        // A second access must not crash or change behavior — the diagnostic only prints once per process.
+        #expect(InstrumentationSystem.tracer as AnyObject === first)
+    }
 }
 
 // Test context key for verification
