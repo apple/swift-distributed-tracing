@@ -63,7 +63,7 @@ public protocol Span: Sendable {
     ///
     /// Whether a recorded error should also set ``SpanStatus/Code-swift.enum/error`` depends on the use
     /// case. For example, an HTTP server span often records a client error response as an error event but
-    /// leaves status unset, while a server error response should set status to error.
+    /// leaves the status unset, while a server error response should set status to error.
     ///
     /// - Parameter status: The status of this `Span`.
     func setStatus(_ status: SpanStatus)
@@ -83,9 +83,8 @@ public protocol Span: Sendable {
 
     /// Record an error and attributes associated with the error into the span.
     ///
-    /// This records that an error occurred during the span. It does not set the span's ``SpanStatus``.
-    /// Status is independent of recorded errors and must be set with ``setStatus(_:)`` when the span as
-    /// a whole should be considered failed.
+    /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
+    /// To set the span status to failure, use ``setStatus(_:)``.
     ///
     /// - Parameters:
     ///   - error: The error to be recorded.
@@ -129,10 +128,10 @@ public protocol Span: Sendable {
 extension Span {
     /// Record an error and attributes associated with the error into the span.
     ///
-    /// This records that an error occurred during the span. It does not set the span's ``SpanStatus``.
-    /// Status is independent of recorded errors and must be set with ``setStatus(_:)`` when the span as
-    /// a whole should be considered failed.
-    ///
+      /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
+      /// To set the span status to failure, use ``setStatus(_:)``.
+      ///
+  
     /// - Parameters:
     ///   - error: The error to record.
     ///   - attributes: Additional attributes that describe the error.
@@ -168,10 +167,10 @@ extension Span {
 extension Span {
     /// Record an error into the span.
     ///
-    /// This records that an error occurred during the span. It does not set the span's ``SpanStatus``.
-    /// Status is independent of recorded errors and must be set with ``setStatus(_:)`` when the span as
-    /// a whole should be considered failed.
-    ///
+      /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
+      /// To set the span status to failure, use ``setStatus(_:)``.
+      ///
+  
     /// - Parameters:
     ///   - error: The error to record.
     public func recordError(_ error: Error) {
