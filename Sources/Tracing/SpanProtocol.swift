@@ -59,8 +59,7 @@ public protocol Span: Sendable {
     /// Set the status of the span.
     ///
     /// Status is explicit and is not derived from recorded errors. Calling ``recordError(_:attributes:at:)``
-    /// does not change the span's status. Call this method when the span as a whole should be treated as
-    /// failed or as explicitly succeeded.
+    /// does not change the span's status.
     ///
     /// Whether a recorded error should also set ``SpanStatus/Code-swift.enum/error`` depends on the use
     /// case. For example, an HTTP server span often records a client error response as an error event but
