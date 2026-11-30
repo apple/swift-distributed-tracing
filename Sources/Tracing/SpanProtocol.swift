@@ -128,10 +128,9 @@ public protocol Span: Sendable {
 extension Span {
     /// Record an error and attributes associated with the error into the span.
     ///
-      /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
-      /// To set the span status to failure, use ``setStatus(_:)``.
-      ///
-  
+    /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
+    /// To set the span status to failure, use ``setStatus(_:)``.
+    ///
     /// - Parameters:
     ///   - error: The error to record.
     ///   - attributes: Additional attributes that describe the error.
@@ -167,10 +166,9 @@ extension Span {
 extension Span {
     /// Record an error into the span.
     ///
-      /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
-      /// To set the span status to failure, use ``setStatus(_:)``.
-      ///
-  
+    /// This records that an error occurred during the span. Set the status of the span independent of recording an error. Recording an error doesn't automatically set ``SpanStatus``.
+    /// To set the span status to failure, use ``setStatus(_:)``.
+    ///
     /// - Parameters:
     ///   - error: The error to record.
     public func recordError(_ error: Error) {
