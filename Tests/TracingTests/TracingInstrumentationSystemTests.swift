@@ -248,26 +248,60 @@ struct GlobalTracingInstrumentationSystemTests {
         #expect(recorded9.kind == .consumer)
     }
 
-    @Test("Bootstrapping a MultiplexInstrument with several tracers still resolves the first for span creation")
-    func multiplexInstrumentWithMultipleTracersStillResolvesFirst() {
-        // Clean state before test
+    @Test("A MultiplexTracer can be bootstrapped, and records in every tracer")
+    func bootstrapMultiplexTracer() {
         InstrumentationSystem.bootstrapInternal(nil)
         defer { InstrumentationSystem.bootstrapInternal(nil) }
 
-        let first = TestTracer()
-        let second = TestTracer()
-        InstrumentationSystem.bootstrapInternal(MultiplexInstrument([first, second]))
+        let propagating = TestTracer()
+        let recording = TestTracer()
+        InstrumentationSystem.bootstrapInternal(MultiplexTracer(propagating, extraRecording: [recording]))
 
-        // Triggers the one-time "use MultiplexTracer instead" diagnostic — asserting here only on the
-        // resolution itself, since the diagnostic's printed text isn't asserted on (would need
-        // platform-specific stdout capture for a best-effort, non-correctness-critical warning).
-        #expect(InstrumentationSystem.tracer as AnyObject === first)
-        // A second access must not crash or change behavior — the diagnostic only prints once per process.
-        #expect(InstrumentationSystem.tracer as AnyObject === first)
+        withSpan("operation") { _ in }
+
+        #expect(propagating.spans.count == 1)
+        #expect(recording.spans.count == 1)
+    }
+
+    @Test("withTracer(extraRecording:) keeps the propagators of the bootstrapped instrument")
+    func extraRecordingKeepsBootstrappedPropagators() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let propagator = CountingPropagator()
+        InstrumentationSystem.bootstrapInternal(MultiplexInstrument([TestTracer(), propagator]))
+
+        var carrier = [String: String]()
+        withTracer(extraRecording: [TestTracer()]) {
+            InstrumentationSystem.instrument.inject(.topLevel, into: &carrier, using: IgnoringInjector())
+        }
+
+        #expect(propagator.injectCount == 1)
     }
 }
 
 // Test context key for verification
 private enum TestContextKey: InstrumentationContextKey {
     typealias Value = String
+}
+
+/// An `Instrument` that counts `inject` calls, standing in for a propagation-only instrument.
+private final class CountingPropagator: Instrument, @unchecked Sendable {
+    private(set) var injectCount = 0
+
+    func extract<Carrier, Extract>(
+        _ carrier: Carrier,
+        into context: inout InstrumentationContext,
+        using extractor: Extract
+    )
+    where Extract: Extractor, Extract.Carrier == Carrier {}
+
+    func inject<Carrier, Inject>(_ context: InstrumentationContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Inject.Carrier == Carrier {
+        self.injectCount += 1
+    }
+}
+
+private struct IgnoringInjector: Injector {
+    func inject(_ value: String, forKey key: String, into carrier: inout [String: String]) {}
 }

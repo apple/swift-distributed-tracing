@@ -125,7 +125,7 @@ extension InstrumentationSystem {
     /// Returns the first match for `predicate`: `instrument` itself, or, if it's a ``MultiplexInstrument``,
     /// its first direct member that satisfies `predicate`. This search is not recursive. A nested
     /// ``MultiplexInstrument`` is tested as a whole.
-    fileprivate static func firstInstrument(
+    package static func firstInstrument(
         in instrument: Instrument,
         where predicate: (Instrument) -> Bool
     ) -> Instrument? {

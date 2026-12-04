@@ -12,44 +12,75 @@
 //
 //===----------------------------------------------------------------------===//
 
-/// A ``Span`` that fans every operation out to the concrete span of every tracer a ``MultiplexTracer`` wraps.
+@_spi(Locking) import Instrumentation
+
+/// A ``Span`` that applies every operation to the span of every tracer a ``MultiplexTracer`` wraps.
 ///
-/// Reads (`operationName`, `attributes`, `isRecording`) reflect the first wrapped span; every mutating
-/// operation fans out to all of them. `context` comes from threading each tracer's own resulting context
-/// into the next tracer's call as its parent — since a tracer only reads and writes its own
-/// ``ServiceContextKey``s, this carries every tracer's own identifying data forward for children, with no
-/// generic `ServiceContext` merge needed.
-@available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)  // for TaskLocal ServiceContext
+/// Reads of `operationName` and `attributes` come from the propagating tracer's span, or from the first recording
+/// tracer's span if there is no propagating tracer. A change applies to all wrapped spans as one step, so concurrent
+/// changes can't leave the wrapped spans different. A wrapped span must not call back into the `MultiplexSpan` during
+/// a change. A `MultiplexSpan` from `activeSpan(identifiedBy:)` has its own lock.
+@available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)  // for TaskLocal InstrumentationContext
 public struct MultiplexSpan {
     let spans: [any Tracing.Span]
 
-    /// The context produced by threading every wrapped tracer's own `startSpan` call through the next.
-    public let context: ServiceContext
+    /// The propagating tracer's context, which also carries the contexts of the recording tracers.
+    public let context: InstrumentationContext
 
-    init(context: ServiceContext, spans: [any Tracing.Span]) {
+    /// Makes a change to all wrapped spans one step. One span needs no lock.
+    private let lock: ReadWriteLock?
+
+    init(context: InstrumentationContext, spans: [any Tracing.Span]) {
         self.context = context
         self.spans = spans
+        self.lock = spans.count > 1 ? ReadWriteLock() : nil
+    }
+
+    private func applyToAll(_ change: () -> Void) {
+        if let lock = self.lock {
+            lock.withWriterLock(change)
+        } else {
+            change()
+        }
     }
 }
 
 @available(macOS 10.15, iOS 13, tvOS 13, watchOS 6, *)
 extension MultiplexSpan: Tracing.Span {
-    /// The first wrapped span's operation name. Setting it renames every wrapped span.
+    /// The first span's operation name. Setting it renames every span.
     public var operationName: String {
         get { self.spans.first?.operationName ?? "" }
         nonmutating set {
-            for span in self.spans {
-                span.operationName = newValue
+            self.applyToAll {
+                for span in self.spans {
+                    span.operationName = newValue
+                }
             }
         }
     }
 
-    /// The first wrapped span's attributes. Setting it replaces every wrapped span's attributes.
+    /// The first span's attributes. Setting it applies only the changes, to every span. As with any span, setting one
+    /// attribute reads and writes the whole value, so concurrent changes to different attributes can lose one.
     public var attributes: SpanAttributes {
         get { self.spans.first?.attributes ?? [:] }
         nonmutating set {
-            for span in self.spans {
-                span.attributes = newValue
+            self.applyToAll {
+                let previous = self.attributes
+                // `SpanAttributes` is not a `Sequence`, so `for ... in` isn't available.
+                // swift-format-ignore: ReplaceForEachWithForLoop
+                newValue.forEach { name, attribute in
+                    guard previous.get(name) != attribute else { return }
+                    for span in self.spans {
+                        span.attributes.set(name, value: attribute)
+                    }
+                }
+                // swift-format-ignore: ReplaceForEachWithForLoop
+                previous.forEach { name, _ in
+                    guard newValue.get(name) == nil else { return }
+                    for span in self.spans {
+                        span.attributes.set(name, value: nil)
+                    }
+                }
             }
         }
     }
@@ -61,42 +92,52 @@ extension MultiplexSpan: Tracing.Span {
 
     /// Sets `status` on every wrapped span.
     public func setStatus(_ status: SpanStatus) {
-        for span in self.spans {
-            span.setStatus(status)
+        self.applyToAll {
+            for span in self.spans {
+                span.setStatus(status)
+            }
         }
     }
 
     /// Adds `event` to every wrapped span.
     public func addEvent(_ event: SpanEvent) {
-        for span in self.spans {
-            span.addEvent(event)
+        self.applyToAll {
+            for span in self.spans {
+                span.addEvent(event)
+            }
         }
     }
 
     /// Adds `link` to every wrapped span.
     public func addLink(_ link: SpanLink) {
-        for span in self.spans {
-            span.addLink(link)
+        self.applyToAll {
+            for span in self.spans {
+                span.addLink(link)
+            }
         }
     }
 
-    /// Records `error` on every wrapped span, evaluating `instant` once and sharing it across all of them.
+    /// Records `error` on every wrapped span.
     public func recordError<Instant: TracerInstant>(
         _ error: Error,
         attributes: SpanAttributes,
         at instant: @autoclosure () -> Instant
     ) {
         let instant = instant()
-        for span in self.spans {
-            span.recordError(error, attributes: attributes, at: instant)
+        self.applyToAll {
+            for span in self.spans {
+                span.recordError(error, attributes: attributes, at: instant)
+            }
         }
     }
 
-    /// Ends every wrapped span, evaluating `instant` once and sharing it across all of them.
+    /// Ends every wrapped span.
     public func end<Instant: TracerInstant>(at instant: @autoclosure () -> Instant) {
         let instant = instant()
-        for span in self.spans {
-            span.end(at: instant)
+        self.applyToAll {
+            for span in self.spans {
+                span.end(at: instant)
+            }
         }
     }
 }

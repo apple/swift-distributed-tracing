@@ -481,16 +481,193 @@ Use it for all new code, and it's especially useful for parallel-safe tests and 
 Nesting replaces the enclosing tracer for the inner scope, and restores it afterward. A `Tracer` is also an
 `Instrument`, so this scopes `inject` / `extract` too, not just span creation.
 
-``withTracer(_:_:)-mixl`` only accepts one ``Tracer``, not a `MultiplexInstrument`. To combine several tools,
+``withTracer(_:_:)-mixl`` only accepts one ``Tracer``, not a `MultiplexInstrument`. To combine several propagators,
 install a `MultiplexInstrument` at `InstrumentationSystem/bootstrap(_:)` instead:
 
 ```swift
 InstrumentationSystem.bootstrap(MultiplexInstrument([OTelTracer(configuration: config), myPropagator]))
 ```
 
+To record spans in more than one tracer, see [Record spans in more than one tracer](#Record-spans-in-more-than-one-tracer).
+
 > Important: `withTracer(_:_:)` scopes the active *instrument*, not trace *context*. `ServiceContext`
 > propagates separately, through `ServiceContext.withValue` and `inject` / `extract`, and needs the same
 > manual re-establishment at those same boundaries. See <doc:InstrumentYourLibrary> for context propagation.
+
+### Record spans in more than one tracer
+
+Instrument your code once, and let several tracers record the same spans. `withTracer(extraRecording:)` keeps the active
+instrument and adds tracers that record in addition to it:
+
+```swift
+await withTracer(extraRecording: [fileTracer]) {
+    await app.run()   // every span goes to the active tracer and to `fileTracer`
+}
+```
+
+`withTracer(_:extraRecording:)` also sets the tracer that propagates, and replaces the active instrument:
+
+```swift
+await withTracer(otelTracer, extraRecording: [fileTracer]) {
+    await app.run()
+}
+```
+
+The propagating tracer injects, extracts and records. A tracer in `extraRecording` only records. It keeps its own
+trace and span IDs, and each of its spans links to the propagating tracer's span for the same operation.
+
+#### Send a reduced view to another destination
+
+Each tracer can send a different view of the same spans. For example, an internal backend gets every attribute, and an
+external one gets spans with sensitive data removed. A tracer that wraps another tracer and rewrites what it forwards
+does that, and the code that creates spans doesn't change:
+
+```swift
+struct SpanRedaction: Sendable {
+    /// Returns the attribute to record, or `nil` to drop it.
+    var attribute: @Sendable (String, SpanAttribute) -> SpanAttribute? = { $1 }
+    var statusMessage: @Sendable (String) -> String = { $0 }
+    var error: @Sendable (Error) -> Error = { $0 }
+
+    func apply(_ attributes: SpanAttributes, existing: SpanAttributes = [:]) -> SpanAttributes {
+        var result = SpanAttributes()
+        attributes.forEach { name, value in
+            if existing.get(name) == value {
+                result.set(name, value: value)  // The wrapped span already has this value, rewritten earlier.
+            } else if let rewritten = self.attribute(name, value) {
+                result.set(name, value: rewritten)
+            }
+        }
+        return result
+    }
+}
+
+struct TransformingTracer<Base: Tracer>: Tracer {
+    typealias Span = TransformingSpan<Base.Span>
+    let base: Base
+    let redaction: SpanRedaction
+
+    func startSpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> InstrumentationContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> TransformingSpan<Base.Span> {
+        let span = self.base.startSpan(
+            operationName,
+            context: context(),
+            ofKind: kind,
+            at: instant(),
+            function: function,
+            file: fileID,
+            line: line
+        )
+        return TransformingSpan(base: span, redaction: self.redaction)
+    }
+
+    func activeSpan(identifiedBy context: InstrumentationContext) -> TransformingSpan<Base.Span>? {
+        self.base.activeSpan(identifiedBy: context).map { TransformingSpan(base: $0, redaction: self.redaction) }
+    }
+
+    func forceFlush() { self.base.forceFlush() }
+
+    func inject<Carrier, Inject: Injector>(
+        _ context: InstrumentationContext,
+        into carrier: inout Carrier,
+        using injector: Inject
+    ) where Inject.Carrier == Carrier {
+        self.base.inject(context, into: &carrier, using: injector)
+    }
+
+    func extract<Carrier, Extract: Extractor>(
+        _ carrier: Carrier,
+        into context: inout InstrumentationContext,
+        using extractor: Extract
+    ) where Extract.Carrier == Carrier {
+        self.base.extract(carrier, into: &context, using: extractor)
+    }
+}
+
+struct TransformingSpan<Base: Span>: Span {
+    let base: Base
+    let redaction: SpanRedaction
+
+    var context: InstrumentationContext { self.base.context }
+    var isRecording: Bool { self.base.isRecording }
+
+    var operationName: String {
+        get { self.base.operationName }
+        nonmutating set { self.base.operationName = newValue }
+    }
+
+    var attributes: SpanAttributes {
+        get { self.base.attributes }
+        nonmutating set {
+            self.base.attributes = self.redaction.apply(newValue, existing: self.base.attributes)
+        }
+    }
+
+    func setStatus(_ status: SpanStatus) {
+        let message = status.message.map(self.redaction.statusMessage)
+        self.base.setStatus(SpanStatus(code: status.code, message: message))
+    }
+
+    func addEvent(_ event: SpanEvent) {
+        var event = event
+        event.attributes = self.redaction.apply(event.attributes)
+        self.base.addEvent(event)
+    }
+
+    func addLink(_ link: SpanLink) {
+        self.base.addLink(SpanLink(context: link.context, attributes: self.redaction.apply(link.attributes)))
+    }
+
+    func recordError<Instant: TracerInstant>(
+        _ error: Error,
+        attributes: SpanAttributes,
+        at instant: @autoclosure () -> Instant
+    ) {
+        self.base.recordError(
+            self.redaction.error(error),
+            attributes: self.redaction.apply(attributes),
+            at: instant()
+        )
+    }
+
+    func end<Instant: TracerInstant>(at instant: @autoclosure () -> Instant) {
+        self.base.end(at: instant())
+    }
+}
+```
+
+Give the wrapper the tracer for the external destination, and add it next to the internal tracer:
+
+```swift
+var redaction = SpanRedaction()
+redaction.attribute = { name, value in
+    if name == "user.email" { return nil }
+    if name == "user.id" { return .string("hashed") }
+    return value
+}
+redaction.error = { _ in RedactedError() }
+redaction.statusMessage = { _ in "redacted" }
+
+await withTracer(internalTracer, extraRecording: [TransformingTracer(base: externalTracer, redaction: redaction)]) {
+    await app.run()
+}
+```
+
+Keep these points in mind:
+
+- The two destinations have different trace and span IDs. The external span has a link to the internal span, and the
+  link holds the internal IDs.
+- Cover every place where data leaves a span. The example rewrites attributes, including those of events and links,
+  errors and status messages. It doesn't rewrite operation names or link contexts.
+- Only the tracer you pass as the first argument injects and extracts. The wrapper's own `inject` and `extract` are not
+  called.
 
 ### Integrations
 

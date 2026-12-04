@@ -31,12 +31,6 @@ extension MultiplexInstrument {
     func firstInstrument(where predicate: (Instrument) -> Bool) -> Instrument? {
         self.instruments.first(where: predicate)
     }
-
-    /// The number of direct members satisfying `predicate`. Lets the Tracing module detect a
-    /// `MultiplexInstrument` holding more than one `Tracer`.
-    package func count(where predicate: (Instrument) -> Bool) -> Int {
-        self.instruments.count(where: predicate)
-    }
 }
 
 extension MultiplexInstrument: Instrument {
