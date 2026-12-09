@@ -147,7 +147,8 @@ InstrumentationSystem.bootstrap(otel.tracer())
 
 #### Bootstrapping multiple instruments using MultiplexInstrument
 
-If you'd find yourself in need of using multiple instrumentation or tracer implementations you can group them in a `MultiplexInstrument` first, which you then pass along to the `bootstrap` method like this:
+If you'd find yourself in need of using multiple instrumentation implementations you can group them in a
+`MultiplexInstrument` first, which you then pass along to the `bootstrap` method like this:
 
 ```swift
 InstrumentationSystem.bootstrap(MultiplexInstrument([
@@ -156,7 +157,9 @@ InstrumentationSystem.bootstrap(MultiplexInstrument([
 ]))
 ```
 
-`MultiplexInstrument` will then call out to each instrument it has been initialized with.
+`MultiplexInstrument` will then call out to each instrument it has been initialized with. It creates spans in
+its first tracer only. To create spans in every tracer, bootstrap a ``MultiplexTracer`` instead. See
+<doc:TraceYourApplication#Use-more-than-one-tracer>.
 
 > Note: For scoped alternatives, such as per-test or per-subsystem tracers, use ``withTracer(_:_:)-mixl``. See
 > [Scoping a tracer with withTracer](#Scope-a-tracer-using-withTracer).
@@ -481,16 +484,62 @@ Use it for all new code, and it's especially useful for parallel-safe tests and 
 Nesting replaces the enclosing tracer for the inner scope, and restores it afterward. A `Tracer` is also an
 `Instrument`, so this scopes `inject` / `extract` too, not just span creation.
 
-``withTracer(_:_:)-mixl`` only accepts one ``Tracer``, not a `MultiplexInstrument`. To combine several tools,
+``withTracer(_:_:)-mixl`` only accepts one ``Tracer``, not a `MultiplexInstrument`. To combine several propagators,
 install a `MultiplexInstrument` at `InstrumentationSystem/bootstrap(_:)` instead:
 
 ```swift
 InstrumentationSystem.bootstrap(MultiplexInstrument([OTelTracer(configuration: config), myPropagator]))
 ```
 
+To record spans in more than one tracer, see [Use more than one tracer](#Use-more-than-one-tracer).
+
 > Important: `withTracer(_:_:)` scopes the active *instrument*, not trace *context*. `ServiceContext`
 > propagates separately, through `ServiceContext.withValue` and `inject` / `extract`, and needs the same
 > manual re-establishment at those same boundaries. See <doc:InstrumentYourLibrary> for context propagation.
+
+### Use more than one tracer
+
+A `MultiplexTracer` wraps a list of tracers and acts as one tracer. Install it like any tracer, with
+``withTracer(_:_:)-mixl`` or `InstrumentationSystem/bootstrap(_:)`:
+
+```swift
+InstrumentationSystem.bootstrap(MultiplexTracer([otelTracer, xrayTracer]))   // every span goes to both tracers
+```
+
+To combine several tracers with propagators, put the `MultiplexTracer` inside a `MultiplexInstrument`:
+
+```swift
+InstrumentationSystem.bootstrap(MultiplexInstrument([
+    MultiplexTracer([otelTracer, xrayTracer]),
+    myPropagator,
+]))
+```
+
+`withSpan` creates spans in both tracers. `inject` and `extract` run on both tracers and on `myPropagator`.
+
+To add a tracer to the active one for a scope, put both in the list. If the application bootstraps a
+`MultiplexInstrument`, `InstrumentationSystem/tracer` is the first tracer of that instrument. ``withTracer(_:_:)-mixl``
+replaces the whole active instrument, so the other members of the `MultiplexInstrument` are not part of the scope:
+
+```swift
+await withTracer(MultiplexTracer([InstrumentationSystem.tracer, frameworkTracer])) {
+    await handle(request)
+}
+```
+
+The tracers run in list order. Each tracer receives the context that the tracers before it produced, and the context it
+returns is merged into that context. `inject` and `extract` run on every tracer, so each tracer writes its own context
+into the carrier.
+
+Tracers are expected to use their own context keys, carrier keys, and log metadata names. If two tracers share one, the
+later tracer wins. In a `MultiplexTracer`, a tracer can add or replace an entry of the context, but it can't remove one.
+`MultiplexInstrument` passes one context through its members, so a member can remove an entry there.
+
+Do not put a tracer in the list twice, or inside a nested `MultiplexTracer` that the list already covers. It creates
+two spans for each operation. `forceFlush()` runs on the tracers one after the other, in list order.
+
+To send a different set of tracers' context to one service, inject with a `MultiplexTracer` that wraps only those
+tracers. A ``withTracer(_:_:)-mixl`` scope around the call also limits the spans that start inside it to those tracers.
 
 ### Integrations
 

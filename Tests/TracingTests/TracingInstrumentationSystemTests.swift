@@ -247,6 +247,119 @@ struct GlobalTracingInstrumentationSystemTests {
         #expect(recorded9.operationName == "withSpan-async-instant-isolation-alt")
         #expect(recorded9.kind == .consumer)
     }
+
+    @Test("A bootstrapped MultiplexInstrument creates spans in its first tracer only")
+    func multiplexInstrumentCreatesSpansInTheFirstTracerOnly() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let first = TestTracer()
+        let second = TestTracer()
+        InstrumentationSystem.bootstrapInternal(MultiplexInstrument([first, second]))
+
+        withSpan("with") { _ in }
+        startSpan("start").end()
+
+        #expect(first.spans.count == 2)
+        #expect(second.spans.count == 0)
+    }
+
+    @Test("A scope on top of a bootstrapped MultiplexInstrument adds to its first tracer only")
+    func scopeOnTopOfMultiplexInstrument() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let first = TestTracer()
+        let second = TestTracer()
+        let added = TestTracer()
+        InstrumentationSystem.bootstrapInternal(MultiplexInstrument([first, second]))
+
+        withTracer(MultiplexTracer([InstrumentationSystem.tracer, added])) {
+            withSpan("operation") { _ in }
+        }
+
+        #expect(first.spans.count == 1)
+        #expect(second.spans.count == 0)
+        #expect(added.spans.count == 1)
+    }
+
+    @Test("Spans go to the scoped tracers inside a withTracer scope, and to the bootstrapped tracer after it")
+    func tracerAfterTheScope() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let bootstrapped = TestTracer()
+        InstrumentationSystem.bootstrapInternal(bootstrapped)
+        let scopedFirst = TestTracer()
+        let scopedSecond = TestTracer()
+
+        withTracer(MultiplexTracer([scopedFirst, scopedSecond])) {
+            withSpan("inside") { _ in }
+        }
+        #expect(scopedFirst.spans.count == 1)
+        #expect(scopedSecond.spans.count == 1)
+        #expect(bootstrapped.spans.count == 0)
+
+        withSpan("after") { _ in }
+        #expect(scopedFirst.spans.count == 1)
+        #expect(bootstrapped.spans.count == 1)
+    }
+
+    @Test(
+        "A MultiplexTracer inside a bootstrapped MultiplexInstrument records in every tracer and injects with every member"
+    )
+    func multiplexTracerInsideMultiplexInstrument() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let first = TestTracer()
+        let second = TestTracer()
+        InstrumentationSystem.bootstrapInternal(
+            MultiplexInstrument([MultiplexTracer([first, second]), TestBaggageInstrument()])
+        )
+
+        withSpan("operation") { _ in }
+        #expect(first.spans.count == 1)
+        #expect(second.spans.count == 1)
+
+        var context = ServiceContext.topLevel
+        context.traceID = "trace"
+        var carrier: [String: String] = [:]
+        InstrumentationSystem.instrument.inject(context, into: &carrier, using: TestDictionaryInjector())
+        #expect(carrier == ["trace-id": "trace", "baggage": "b"])
+    }
+
+    @Test("A MultiplexTracer can be bootstrapped, and records in every tracer")
+    func bootstrapMultiplexTracer() {
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let first = TestTracer()
+        let second = TestTracer()
+        InstrumentationSystem.bootstrapInternal(MultiplexTracer([first, second]))
+
+        withSpan("operation") { _ in }
+
+        #expect(first.spans.count == 1)
+        #expect(second.spans.count == 1)
+    }
+}
+
+private struct TestDictionaryInjector: Injector {
+    func inject(_ value: String, forKey key: String, into carrier: inout [String: String]) {
+        carrier[key] = value
+    }
+}
+
+/// An instrument that is not a tracer, and writes a `baggage` entry on `inject`.
+private struct TestBaggageInstrument: Instrument {
+    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
+    where Extract: Extractor, Extract.Carrier == Carrier {}
+
+    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Inject.Carrier == Carrier {
+        injector.inject("b", forKey: "baggage", into: &carrier)
+    }
 }
 
 // Test context key for verification

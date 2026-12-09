@@ -14,6 +14,8 @@
 
 add_library(Tracing
   "InstrumentationSystem+Tracing.swift"
+  "MultiplexSpan.swift"
+  "MultiplexTracer.swift"
   "NoOpTracer.swift"
   "SpanProtocol.swift"
   "Tracer.swift"
