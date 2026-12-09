@@ -13,358 +13,353 @@
 //===----------------------------------------------------------------------===//
 
 import Testing
+import Tracing
 
 @testable import Instrumentation
-@testable import Tracing
-
-extension Tracer {
-    /// Test helper: this tracer propagates and `tracers` record.
-    fileprivate func adding(_ tracers: [any Tracer]) -> MultiplexTracer {
-        MultiplexTracer(propagating: self, recording: tracers)
-    }
-}
 
 @Suite("MultiplexTracer")
 struct MultiplexTracerTests {
 
-    @Test("startSpan creates a span in the propagating tracer and in every recording tracer")
-    func startSpanCreatesASpanInEveryTracer() {
-        let main = TestTracer()
-        let additionalA = TestTracer()
-        let additionalB = TestTracer()
-        let multiplex = main.adding([additionalA]).adding([additionalB])
+    // MARK: - Starting spans
 
-        let span = multiplex.startSpan("op")
+    @Test("startSpan creates a span in every tracer")
+    func startSpanCreatesASpanInEveryTracer() {
+        let first = TestTracer()
+        let second = TestTracer()
+        let third = TestTracer()
+
+        let span = MultiplexTracer([first, second, third]).startSpan("op")
         span.end()
 
-        for tracer in [main, additionalA, additionalB] {
+        for tracer in [first, second, third] {
             #expect(tracer.spans.count == 1)
             #expect(tracer.spans.first?.operationName == "op")
         }
     }
 
-    @Test("The propagating tracer starts from the incoming context, and only its keys reach the span context")
-    func mainTracerUsesTheIncomingContext() {
-        let main = ChainingTracer<MainContextKey>(value: "main-value")
-        let additional = ChainingTracer<AdditionalContextKey>(value: "additional-value")
-        let multiplex = main.adding([additional])
-
-        var incoming = ServiceContext.topLevel
-        incoming[PreexistingKey.self] = "pre-existing"
-        let span = multiplex.startSpan("op", context: incoming)
-
-        #expect(span.context[PreexistingKey.self] == "pre-existing")
-        #expect(span.context[MainContextKey.self] == "main-value")
-        #expect(span.context[AdditionalContextKey.self] == nil)
-    }
-
-    @Test("A recording tracer starts from an empty context, not from the incoming or the propagating tracer's context")
-    func additionalTracerStartsFromAnEmptyContext() {
-        let main = ChainingTracer<MainContextKey>(value: "main-value")
-        let additional = ContextRecordingTracer()
-        let multiplex = main.adding([additional])
-
-        var incoming = ServiceContext.topLevel
-        incoming[PreexistingKey.self] = "pre-existing"
-        _ = multiplex.startSpan("op", context: incoming)
-
-        #expect(additional.receivedContexts.first?.isEmpty == true)
-    }
-
-    @Test("A nested span gives a recording tracer the context its own parent span produced")
-    func additionalTracerContinuesFromItsOwnContext() {
-        let main = ChainingTracer<MainContextKey>(value: "main-value")
-        let additional = ContextRecordingTracer()
-        let multiplex = main.adding([additional])
-
-        let parent = multiplex.startSpan("parent")
-        _ = multiplex.startSpan("child", context: parent.context)
-
-        #expect(additional.receivedContexts.count == 2)
-        #expect(additional.receivedContexts[1][ContextRecordingTracer.MarkerKey.self] == 1)
-    }
-
-    @Test("Every span of a recording tracer links to the propagating tracer's span")
-    func additionalSpanLinksToMainSpan() {
-        let main = ChainingTracer<MainContextKey>(value: "main-value")
-        let additional = LinkRecordingTracer()
-        let multiplex = main.adding([additional])
+    @Test("A tracer receives the contexts of the tracers before it, and not the ones after it")
+    func tracerReceivesContextsOfEarlierTracers() {
+        let first = ContextRecordingTracer()
+        let second = ContextRecordingTracer()
+        let multiplex = MultiplexTracer([
+            ChainingTracer<FirstKey>(value: "first"), first, ChainingTracer<SecondKey>(value: "second"), second,
+        ])
 
         _ = multiplex.startSpan("op")
 
-        let links = additional.spans.first?.links ?? []
-        #expect(links.count == 1)
-        #expect(links.first?.context[MainContextKey.self] == "main-value")
-        // The link holds the main span's context only, without the recording tracers' contexts.
-        #expect(links.first?.context.count == 1)
+        #expect(first.receivedContexts[0][FirstKey.self] == "first")
+        #expect(first.receivedContexts[0][SecondKey.self] == nil)
+        #expect(second.receivedContexts[0][FirstKey.self] == "first")
+        #expect(second.receivedContexts[0][SecondKey.self] == "second")
     }
 
-    @Test("The propagating tracer never receives the recording tracers' contexts")
-    func mainTracerDoesNotSeeAdditionalTracers() {
-        let main = ContextRecordingTracer()
-        let multiplex = main.adding([ContextRecordingTracer()])
+    @Test("The span's context has the entries of every tracer and of the incoming context")
+    func spanContextHasEveryEntry() {
+        let multiplex = MultiplexTracer([
+            ChainingTracer<FirstKey>(value: "first"),
+            ChainingTracer<SecondKey>(value: "second"),
+        ])
 
-        let parent = multiplex.startSpan("parent")
-        _ = multiplex.startSpan("child", context: parent.context)
-        var carrier = DummyCarrier()
-        multiplex.inject(parent.context, into: &carrier, using: AppendingInjector())
-        _ = multiplex.activeSpan(identifiedBy: parent.context)
+        var incoming = ServiceContext.topLevel
+        incoming[IncomingKey.self] = "incoming"
+        let span = multiplex.startSpan("op", context: incoming)
 
-        // The only entry the propagating tracer sees is its own marker.
-        #expect(main.receivedContexts[1].count == 1)
-        #expect(main.injectedContexts.first?.count == 1)
-        #expect(main.activeSpanLookups.first?.count == 1)
+        #expect(span.context[IncomingKey.self] == "incoming")
+        #expect(span.context[FirstKey.self] == "first")
+        #expect(span.context[SecondKey.self] == "second")
     }
 
-    @Test("A tracer that reads the current context sees its own context, not the ambient one")
-    func tracersReadingTheCurrentContextSeeTheirOwnContext() {
-        let main = ContextRecordingTracer()
-        let additional = ContextRecordingTracer()
-        let multiplex = main.adding([additional])
+    @Test("A tracer that returns a context without the entries it received doesn't remove them")
+    func tracerThatDropsEntriesDoesNotRemoveThem() {
+        let multiplex = MultiplexTracer([
+            ChainingTracer<FirstKey>(value: "first"),
+            ReplacingTracer<SecondKey>(value: "second"),
+        ])
 
-        var ambient = ServiceContext.topLevel
-        ambient[PreexistingKey.self] = "pre-existing"
-        let parent = ServiceContext.withValue(ambient) {
-            multiplex.startSpan("parent", context: ambient)
-        }
-        ServiceContext.withValue(parent.context) {
-            _ = multiplex.startSpan("child", context: parent.context)
-            _ = multiplex.activeSpan(identifiedBy: parent.context)
-        }
+        var incoming = ServiceContext.topLevel
+        incoming[IncomingKey.self] = "incoming"
+        let span = multiplex.startSpan("op", context: incoming)
 
-        // The recording tracer's first span sees an empty context. Its second span sees what its first span returned.
-        #expect(additional.currentContextsInStartSpan[0]?.isEmpty == true)
-        #expect(additional.currentContextsInStartSpan[1]?[ContextRecordingTracer.MarkerKey.self] == 1)
-        #expect(additional.currentContextsInStartSpan[1]?[PreexistingKey.self] == nil)
-        #expect(additional.currentContextsInActiveSpan.first??[ContextRecordingTracer.MarkerKey.self] == 1)
-        // The propagating tracer sees the same context it receives, without the recording tracers' contexts.
-        #expect(main.currentContextsInStartSpan[1]?.count == 2)
-        #expect(main.currentContextsInActiveSpan.first??.count == 2)
+        #expect(span.context[IncomingKey.self] == "incoming")
+        #expect(span.context[FirstKey.self] == "first")
+        #expect(span.context[SecondKey.self] == "second")
     }
 
-    @Test("contexts(in:) returns every tracer with the context it uses, the propagating tracer first")
-    func contextsReturnsEveryTracersContext() {
-        let main = ContextRecordingTracer()
-        let additional = ContextRecordingTracer()
-        let multiplex = main.adding([additional])
+    @Test("On a shared key the later tracer wins")
+    func laterTracerWinsOnSharedKey() {
+        let earlierFirst = MultiplexTracer([
+            ChainingTracer<FirstKey>(value: "early"),
+            ChainingTracer<FirstKey>(value: "late"),
+        ])
+        let laterFirst = MultiplexTracer([
+            ChainingTracer<FirstKey>(value: "late"),
+            ChainingTracer<FirstKey>(value: "early"),
+        ])
 
-        let before = multiplex.contexts(in: .topLevel)
-        #expect(before.count == 2)
-        #expect(before[1].context.isEmpty)
+        #expect(earlierFirst.startSpan("op").context[FirstKey.self] == "late")
+        #expect(laterFirst.startSpan("op").context[FirstKey.self] == "early")
+    }
+
+    @Test("A nested MultiplexTracer works as one tracer in the list")
+    func nestedMultiplexTracer() {
+        let first = TestTracer()
+        let second = TestTracer()
+        let third = TestTracer()
+        let inner = MultiplexTracer([ChainingTracer<SecondKey>(value: "second"), second])
+        let multiplex = MultiplexTracer([ChainingTracer<FirstKey>(value: "first"), first, inner, third])
 
         let span = multiplex.startSpan("op")
-        let after = multiplex.contexts(in: span.context)
 
-        #expect(after.count == 2)
-        #expect((after[0].tracer as AnyObject) === main)
-        #expect((after[1].tracer as AnyObject) === additional)
-        // Each tracer's context holds its own marker. The propagating tracer's context has no additional contexts.
-        #expect(after[0].context[ContextRecordingTracer.MarkerKey.self] == 1)
-        #expect(after[0].context.count == 1)
-        #expect(after[1].context[ContextRecordingTracer.MarkerKey.self] == 1)
-        #expect(after[1].context.count == 1)
+        #expect(first.spans.count == 1)
+        #expect(second.spans.count == 1)
+        #expect(third.spans.count == 1)
+        #expect(span.context[FirstKey.self] == "first")
+        #expect(span.context[SecondKey.self] == "second")
     }
 
-    @Test("adding to a NoOpTracer returns a MultiplexTracer that has only the recording tracer")
-    func addingToNoOpTracer() {
-        let added = TestTracer()
+    @Test("A MultiplexTracer without tracers creates no spans and keeps the context")
+    func emptyMultiplexTracer() {
+        var incoming = ServiceContext.topLevel
+        incoming[IncomingKey.self] = "incoming"
 
-        let span = NoOpTracer().adding([added]).startSpan("op")
-        span.end()
+        let span = MultiplexTracer([]).startSpan("op", context: incoming)
 
-        #expect(added.spans.count == 1)
+        #expect(span.context[IncomingKey.self] == "incoming")
+        #expect(span.isRecording == false)
     }
 
-    @Test("adding to a MultiplexTracer keeps its tracers and leaves it unchanged")
-    func addingToMultiplexTracer() {
-        let main = TestTracer()
-        let additional = TestTracer()
-        let added = TestTracer()
-        let base = main.adding([additional])
+    // MARK: - Other Tracer requirements
 
-        _ = base.adding([added])
-        _ = base.startSpan("op")
+    @Test("activeSpan(identifiedBy:) bundles the spans that the tracers find")
+    func activeSpanBundlesFoundSpans() {
+        let finding = RecordingTracer()
+        finding.activeSpanToReturn = NoOpTracer.NoOpSpan(context: .topLevel)
+        let silent = RecordingTracer()
 
-        #expect(added.spans.isEmpty)
-        #expect(main.spans.count == 1)
-        #expect(additional.spans.count == 1)
-
-        _ = base.adding([added]).startSpan("op")
-
-        #expect(main.spans.count == 2)
-        #expect(additional.spans.count == 2)
-        #expect(added.spans.count == 1)
-    }
-
-    @Test("activeSpan(identifiedBy:) forwards to every wrapped tracer, bundling any found")
-    func activeSpanForwards() {
-        let main = RecordingTracer()
-        let additional = RecordingTracer()
-        let context = ServiceContext.topLevel
-        main.activeSpanToReturn = NoOpTracer.NoOpSpan(context: context)
-        let multiplex = main.adding([additional])
-
-        let span = multiplex.activeSpan(identifiedBy: context)
+        let span = MultiplexTracer([finding, silent]).activeSpan(identifiedBy: .topLevel)
 
         #expect(span != nil)
-        #expect(main.activeSpanLookups.count == 1)
-        #expect(additional.activeSpanLookups.count == 1)
+        #expect(finding.activeSpanLookups.count == 1)
+        #expect(silent.activeSpanLookups.count == 1)
     }
 
-    @Test("activeSpan(identifiedBy:) returns nil when no wrapped tracer has one")
+    @Test("activeSpan(identifiedBy:) returns nil when no tracer has one")
     func activeSpanReturnsNilWhenNoneFound() {
-        let multiplex = RecordingTracer().adding([RecordingTracer()])
+        let multiplex = MultiplexTracer([RecordingTracer(), RecordingTracer()])
 
         #expect(multiplex.activeSpan(identifiedBy: .topLevel) == nil)
     }
 
-    @Test("forceFlush() forwards to every wrapped tracer")
+    @Test("forceFlush() forwards to every tracer")
     func forceFlushForwardsToEveryTracer() {
-        let main = RecordingTracer()
-        let additional = RecordingTracer()
+        let first = RecordingTracer()
+        let second = RecordingTracer()
 
-        main.adding([additional]).forceFlush()
+        MultiplexTracer([first, second]).forceFlush()
 
-        #expect(main.forceFlushCallCount == 1)
-        #expect(additional.forceFlushCallCount == 1)
+        #expect(first.forceFlushCallCount == 1)
+        #expect(second.forceFlushCallCount == 1)
     }
 
-    @Test("extract runs on the propagating tracer only")
-    func extractUsesMainTracerOnly() {
-        let multiplex = KeyWriterTracer(value: "main").adding([KeyWriterTracer(value: "additional")])
+    // MARK: - Propagation
 
-        var context = ServiceContext.topLevel
-        multiplex.extract(DummyCarrier(), into: &context, using: NoOpExtractor())
-
-        #expect(context[WrittenOrderKey.self] == ["main"])
-    }
-
-    @Test("inject runs on the propagating tracer only")
-    func injectUsesMainTracerOnly() {
-        let multiplex = KeyWriterTracer(value: "main").adding([KeyWriterTracer(value: "additional")])
+    @Test("inject runs on every tracer, in list order")
+    func injectRunsOnEveryTracer() {
+        let multiplex = MultiplexTracer([KeyWriterTracer(value: "first"), KeyWriterTracer(value: "second")])
 
         var carrier = DummyCarrier()
-        multiplex.inject(ServiceContext.topLevel, into: &carrier, using: AppendingInjector())
+        multiplex.inject(.topLevel, into: &carrier, using: AppendingInjector())
 
-        #expect(carrier.values == ["main"])
+        #expect(carrier.values == ["first", "second"])
     }
 
-    @Test("The propagating instrument injects and extracts with all its members, and its first tracer records")
-    func propagatingInstrumentKeepsItsPropagators() {
-        let instrument = MultiplexInstrument([
-            KeyWriterTracer(value: "tracer"), KeyWriterInstrument(value: "propagator"),
+    @Test("extract runs on every tracer, in list order, and keeps what the earlier tracers extracted")
+    func extractRunsOnEveryTracer() {
+        let multiplex = MultiplexTracer([
+            KeyWriterTracer(value: "first"),
+            ContextReplacingExtractTracer(),
+            KeyWriterTracer(value: "third"),
         ])
-        let multiplex = MultiplexTracer(propagating: instrument, recording: [KeyWriterTracer(value: "recorder")])
 
-        var carrier = DummyCarrier()
-        multiplex.inject(ServiceContext.topLevel, into: &carrier, using: AppendingInjector())
         var context = ServiceContext.topLevel
+        context[IncomingKey.self] = "incoming"
         multiplex.extract(DummyCarrier(), into: &context, using: NoOpExtractor())
 
-        #expect(carrier.values == ["tracer", "propagator"])
-        #expect(context[WrittenOrderKey.self] == ["tracer", "propagator"])
-        #expect(multiplex.contexts(in: .topLevel).count == 2)
+        #expect(context[WrittenOrderKey.self] == ["first", "third"])
+        #expect(context[IncomingKey.self] == "incoming")
     }
 
-    @Test("A propagating instrument without a tracer lets the recording tracers record, without links")
-    func propagatingInstrumentWithoutTracer() {
-        let recorder = LinkRecordingTracer()
-        let multiplex = MultiplexTracer(propagating: KeyWriterInstrument(value: "propagator"), recording: [recorder])
+    @Test("Tracers that use different headers extract and inject their own header")
+    func tracersUseTheirOwnHeaders() {
+        let w3c = HeaderTracer<TraceparentKey>(header: "traceparent")
+        let xray = HeaderTracer<AmazonTraceKey>(header: "x-amzn-trace-id")
+        let multiplex = MultiplexTracer([w3c, xray])
 
-        let span = multiplex.startSpan("op")
+        var context = ServiceContext.topLevel
+        multiplex.extract(
+            ["traceparent": "00-aaa", "x-amzn-trace-id": "Root=1-bbb"],
+            into: &context,
+            using: DictionaryCarrier()
+        )
+        #expect(context[TraceparentKey.self] == "00-aaa")
+        #expect(context[AmazonTraceKey.self] == "Root=1-bbb")
 
-        #expect(recorder.spans.count == 1)
-        #expect(recorder.spans.first?.links.isEmpty == true)
-        #expect(span.context[MainContextKey.self] == nil)
-        #expect(multiplex.contexts(in: span.context).count == 1)
+        var both: [String: String] = [:]
+        multiplex.inject(context, into: &both, using: DictionaryCarrier())
+        #expect(both == ["traceparent": "00-aaa", "x-amzn-trace-id": "Root=1-bbb"])
+
+        var onlyW3C: [String: String] = [:]
+        MultiplexTracer([w3c]).inject(context, into: &onlyW3C, using: DictionaryCarrier())
+        #expect(onlyW3C == ["traceparent": "00-aaa"])
     }
 
-    @Test("A class instance that is the propagating tracer is not also a recording tracer")
-    func propagatingTracerListedAsRecordingTracer() {
-        let tracer = TestTracer()
+    @Test("A tracer that clears an entry in extract does not remove it, because merging only adds and replaces")
+    func extractCannotRemoveAnEntry() {
+        let multiplex = MultiplexTracer([ContextReplacingExtractTracer()])
 
-        _ = MultiplexTracer(propagating: tracer, recording: [tracer]).startSpan("op")
+        var context = ServiceContext.topLevel
+        context[IncomingKey.self] = "incoming"
+        multiplex.extract(DummyCarrier(), into: &context, using: NoOpExtractor())
 
-        #expect(tracer.spans.count == 1)
+        #expect(context[IncomingKey.self] == "incoming")
     }
 
-    @Test("A class instance listed twice records once")
-    func recordingTracerListedTwice() {
-        let propagating = TestTracer()
-        let tracer = TestTracer()
+    // MARK: - Using it
 
-        _ = MultiplexTracer(propagating: propagating, recording: [tracer, tracer]).startSpan("op")
-
-        #expect(tracer.spans.count == 1)
-    }
-
-    @Test("withTracer(extraRecording:) ignores a tracer that already records, so nested scopes are safe")
-    func nestedExtraRecordingOfTheSameTracer() {
-        let active = TestTracer()
-        let library = TestTracer()
-
-        withTracer(active, extraRecording: [library]) {
-            withTracer(extraRecording: [library]) {
-                withSpan("op") { _ in }
-            }
-        }
-
-        #expect(active.spans.count == 1)
-        #expect(library.spans.count == 1)
-    }
-
-    @Test("Different instances of one class are different tracers")
-    func differentInstancesBothRecord() {
+    @Test("withTracer(_:_:) can scope a MultiplexTracer")
+    func scopedWithTracer() {
         let first = TestTracer()
         let second = TestTracer()
 
-        _ = MultiplexTracer(propagating: TestTracer(), recording: [first, second]).startSpan("op")
+        withTracer(MultiplexTracer([first, second])) {
+            withSpan("op") { _ in }
+        }
 
         #expect(first.spans.count == 1)
         #expect(second.spans.count == 1)
     }
 
-    @Test("A NoOpTracer found first inside the propagating instrument counts as no tracer, as in the system lookup")
-    func noOpTracerFirstInsidePropagatingInstrument() {
-        let real = TestTracer()
-        let instrument = MultiplexInstrument([NoOpTracer(), real])
+    @Test("A MultiplexTracer can add a tracer to the active tracer")
+    func addsToTheActiveTracer() {
+        let active = TestTracer()
+        let added = TestTracer()
 
-        _ = MultiplexTracer(propagating: instrument, recording: []).startSpan("op")
-
-        // `InstrumentationSystem.tracer` also resolves to the first tracer, the NoOpTracer, and not to `real`.
-        #expect(real.spans.isEmpty)
-    }
-
-    @Test("withTracer(_:_:) can scope a MultiplexTracer")
-    func combinesWithWithTracer() {
-        let main = TestTracer()
-        let additional = TestTracer()
-
-        withTracer(main.adding([additional])) {
-            withSpan("op") { _ in }
+        withTracer(active) {
+            withTracer(MultiplexTracer([InstrumentationSystem.tracer, added])) {
+                withSpan("op") { _ in }
+            }
         }
 
-        #expect(main.spans.count == 1)
-        #expect(additional.spans.count == 1)
+        #expect(active.spans.count == 1)
+        #expect(added.spans.count == 1)
+    }
+
+    @Test("A child task uses the scoped MultiplexTracer")
+    func childTaskUsesTheScopedTracer() async {
+        let first = TestTracer()
+        let second = TestTracer()
+
+        await withTracer(MultiplexTracer([first, second])) {
+            async let child: Void = withSpan("child") { _ in }
+            await child
+        }
+
+        #expect(first.spans.count == 1)
+        #expect(second.spans.count == 1)
+    }
+
+    @Test("The span from activeSpan has the context that was passed in, and not the contexts of the found spans")
+    func activeSpanHasTheLookupContext() {
+        let recording = RecordingTracer()
+        var spanContext = ServiceContext.topLevel
+        spanContext[FirstKey.self] = "from the span"
+        recording.activeSpanToReturn = NoOpTracer.NoOpSpan(context: spanContext)
+        var lookup = ServiceContext.topLevel
+        lookup[IncomingKey.self] = "incoming"
+
+        let span = MultiplexTracer([recording]).activeSpan(identifiedBy: lookup)
+
+        #expect(span?.context[IncomingKey.self] == "incoming")
+        #expect(span?.context[FirstKey.self] == nil)
+    }
+
+    @Test("An empty MultiplexTracer makes a span that does not record")
+    func emptyMultiplexTracerSpanDoesNotRecord() {
+        let span = MultiplexTracer([]).startSpan("op")
+
+        #expect(!span.isRecording)
+        #expect(span.operationName == "")
+        #expect(span.attributes.get("a") == nil)
     }
 }
 
 // MARK: - Fixtures
 
+private enum IncomingKey: ServiceContextKey {
+    typealias Value = String
+}
+
+private enum FirstKey: ServiceContextKey {
+    typealias Value = String
+}
+
+private enum SecondKey: ServiceContextKey {
+    typealias Value = String
+}
+
 private enum WrittenOrderKey: ServiceContextKey {
     typealias Value = [String]
 }
 
-private enum MainContextKey: ServiceContextKey {
+private enum TraceparentKey: ServiceContextKey {
     typealias Value = String
 }
 
-private enum AdditionalContextKey: ServiceContextKey {
+private enum AmazonTraceKey: ServiceContextKey {
     typealias Value = String
 }
 
-private enum PreexistingKey: ServiceContextKey {
-    typealias Value = String
+private struct DictionaryCarrier: Extractor, Injector {
+    func extract(key: String, from carrier: [String: String]) -> String? {
+        carrier[key]
+    }
+
+    func inject(_ value: String, forKey key: String, into carrier: inout [String: String]) {
+        carrier[key] = value
+    }
+}
+
+/// A `Tracer` that extracts `header` into `Key`, and injects the value of `Key` as `header`.
+private struct HeaderTracer<Key: ServiceContextKey>: Tracer, Sendable where Key.Value == String {
+    let header: String
+
+    func startSpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> ServiceContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> NoOpTracer.NoOpSpan {
+        NoOpTracer.NoOpSpan(context: context())
+    }
+
+    func forceFlush() {}
+
+    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
+    where Extract: Extractor, Extract.Carrier == Carrier {
+        if let value = extractor.extract(key: self.header, from: carrier) {
+            context[Key.self] = value
+        }
+    }
+
+    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Inject.Carrier == Carrier {
+        if let value = context[Key.self] {
+            injector.inject(value, forKey: self.header, into: &carrier)
+        }
+    }
 }
 
 private struct DummyCarrier: Sendable {
@@ -383,7 +378,61 @@ private struct AppendingInjector: Injector {
     }
 }
 
-/// `Tracer` that appends `value` to ``WrittenOrderKey`` on `extract` and to the carrier's `values` on `inject`.
+/// A `Tracer` that does nothing with a span but stores `value` under `Key` in the context it returns.
+private struct ChainingTracer<Key: ServiceContextKey>: Tracer, Sendable where Key.Value == String {
+    let value: String
+
+    func startSpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> ServiceContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> NoOpTracer.NoOpSpan {
+        var newContext = context()
+        newContext[Key.self] = self.value
+        return NoOpTracer.NoOpSpan(context: newContext)
+    }
+
+    func forceFlush() {}
+
+    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
+    where Extract: Extractor, Extract.Carrier == Carrier {}
+
+    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Inject.Carrier == Carrier {}
+}
+
+/// A `Tracer` that ignores the context it receives, and returns a new context with only `Key`.
+private struct ReplacingTracer<Key: ServiceContextKey>: Tracer, Sendable where Key.Value == String {
+    let value: String
+
+    func startSpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> ServiceContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> NoOpTracer.NoOpSpan {
+        var fresh = ServiceContext.topLevel
+        fresh[Key.self] = self.value
+        return NoOpTracer.NoOpSpan(context: fresh)
+    }
+
+    func forceFlush() {}
+
+    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
+    where Extract: Extractor, Extract.Carrier == Carrier {}
+
+    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Inject.Carrier == Carrier {}
+}
+
+/// A `Tracer` that appends `value` to ``WrittenOrderKey`` on `extract` and to the carrier's `values` on `inject`.
 private struct KeyWriterTracer: Tracer, Sendable {
     let value: String
 
@@ -414,27 +463,34 @@ private struct KeyWriterTracer: Tracer, Sendable {
     }
 }
 
-/// `Instrument` that appends `value` the same way ``KeyWriterTracer`` does, as a propagation-only instrument.
-private struct KeyWriterInstrument: Instrument {
-    let value: String
+/// A `Tracer` whose `extract` replaces the whole context, instead of adding to it.
+private struct ContextReplacingExtractTracer: Tracer, Sendable {
+    func startSpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> ServiceContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> NoOpTracer.NoOpSpan {
+        NoOpTracer.NoOpSpan(context: context())
+    }
+
+    func forceFlush() {}
 
     func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
     where Extract: Extractor, Extract.Carrier == Carrier {
-        var order = context[WrittenOrderKey.self] ?? []
-        order.append(self.value)
-        context[WrittenOrderKey.self] = order
+        context = .topLevel
     }
 
     func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
-    where Inject: Injector, Inject.Carrier == Carrier {
-        injector.inject(self.value, forKey: "order", into: &carrier)
-    }
+    where Inject: Injector, Inject.Carrier == Carrier {}
 }
 
-/// `Tracer` that simulates a well-behaved, additive `startSpan`: it returns the incoming context plus its own
-/// `Key`, never erasing what was already there.
-private struct ChainingTracer<Key: ServiceContextKey>: Tracer, Sendable where Key.Value == String {
-    let value: String
+/// A `Tracer` that records the context of every `startSpan` call.
+private final class ContextRecordingTracer: Tracer, @unchecked Sendable {
+    private(set) var receivedContexts: [ServiceContext] = []
 
     func startSpan<Instant: TracerInstant>(
         _ operationName: String,
@@ -445,9 +501,9 @@ private struct ChainingTracer<Key: ServiceContextKey>: Tracer, Sendable where Ke
         file fileID: String,
         line: UInt
     ) -> NoOpTracer.NoOpSpan {
-        var newContext = context()
-        newContext[Key.self] = self.value
-        return NoOpTracer.NoOpSpan(context: newContext)
+        let received = context()
+        self.receivedContexts.append(received)
+        return NoOpTracer.NoOpSpan(context: received)
     }
 
     func forceFlush() {}
@@ -459,56 +515,7 @@ private struct ChainingTracer<Key: ServiceContextKey>: Tracer, Sendable where Ke
     where Inject: Injector, Inject.Carrier == Carrier {}
 }
 
-/// `Tracer` that records the context of every `startSpan` call. Each span's context carries a counter under
-/// ``MarkerKey``, so a test can see which earlier span a later call continues from.
-private final class ContextRecordingTracer: Tracer, @unchecked Sendable {
-    enum MarkerKey: ServiceContextKey {
-        typealias Value = Int
-    }
-
-    private(set) var receivedContexts: [ServiceContext] = []
-    private(set) var injectedContexts: [ServiceContext] = []
-    private(set) var activeSpanLookups: [ServiceContext] = []
-    /// The task-local context that was current during each `startSpan` call.
-    private(set) var currentContextsInStartSpan: [ServiceContext?] = []
-    /// The task-local context that was current during each `activeSpan` call.
-    private(set) var currentContextsInActiveSpan: [ServiceContext?] = []
-
-    func startSpan<Instant: TracerInstant>(
-        _ operationName: String,
-        context: @autoclosure () -> ServiceContext,
-        ofKind kind: SpanKind,
-        at instant: @autoclosure () -> Instant,
-        function: String,
-        file fileID: String,
-        line: UInt
-    ) -> NoOpTracer.NoOpSpan {
-        var newContext = context()
-        self.currentContextsInStartSpan.append(ServiceContext.current)
-        self.receivedContexts.append(newContext)
-        newContext[MarkerKey.self] = self.receivedContexts.count
-        return NoOpTracer.NoOpSpan(context: newContext)
-    }
-
-    func activeSpan(identifiedBy context: ServiceContext) -> NoOpTracer.NoOpSpan? {
-        self.activeSpanLookups.append(context)
-        self.currentContextsInActiveSpan.append(ServiceContext.current)
-        return nil
-    }
-
-    func forceFlush() {}
-
-    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
-    where Extract: Extractor, Extract.Carrier == Carrier {}
-
-    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
-    where Inject: Injector, Inject.Carrier == Carrier {
-        self.injectedContexts.append(context)
-    }
-}
-
-/// `Tracer` that records `activeSpan(identifiedBy:)` lookups and `forceFlush()` calls, and can be configured
-/// to return a specific span from `activeSpan`.
+/// A `Tracer` that records `activeSpan(identifiedBy:)` lookups and `forceFlush()` calls.
 private final class RecordingTracer: Tracer, @unchecked Sendable {
     private(set) var activeSpanLookups: [ServiceContext] = []
     private(set) var forceFlushCallCount = 0
@@ -534,56 +541,6 @@ private final class RecordingTracer: Tracer, @unchecked Sendable {
     func forceFlush() {
         self.forceFlushCallCount += 1
     }
-
-    func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
-    where Extract: Extractor, Extract.Carrier == Carrier {}
-
-    func inject<Carrier, Inject>(_ context: ServiceContext, into carrier: inout Carrier, using injector: Inject)
-    where Inject: Injector, Inject.Carrier == Carrier {}
-}
-
-/// `Tracer` whose spans record the links that are added to them.
-private final class LinkRecordingTracer: Tracer, @unchecked Sendable {
-    final class RecordingSpan: Tracing.Span, @unchecked Sendable {
-        let context: ServiceContext
-        var operationName: String
-        var attributes: SpanAttributes = [:]
-        private(set) var links: [SpanLink] = []
-        var isRecording: Bool { true }
-
-        init(operationName: String, context: ServiceContext) {
-            self.operationName = operationName
-            self.context = context
-        }
-
-        func setStatus(_ status: SpanStatus) {}
-        func addEvent(_ event: SpanEvent) {}
-        func addLink(_ link: SpanLink) { self.links.append(link) }
-        func recordError<Instant: TracerInstant>(
-            _ error: Error,
-            attributes: SpanAttributes,
-            at instant: @autoclosure () -> Instant
-        ) {}
-        func end<Instant: TracerInstant>(at instant: @autoclosure () -> Instant) {}
-    }
-
-    private(set) var spans: [RecordingSpan] = []
-
-    func startSpan<Instant: TracerInstant>(
-        _ operationName: String,
-        context: @autoclosure () -> ServiceContext,
-        ofKind kind: SpanKind,
-        at instant: @autoclosure () -> Instant,
-        function: String,
-        file fileID: String,
-        line: UInt
-    ) -> RecordingSpan {
-        let span = RecordingSpan(operationName: operationName, context: context())
-        self.spans.append(span)
-        return span
-    }
-
-    func forceFlush() {}
 
     func extract<Carrier, Extract>(_ carrier: Carrier, into context: inout ServiceContext, using extractor: Extract)
     where Extract: Extractor, Extract.Carrier == Carrier {}

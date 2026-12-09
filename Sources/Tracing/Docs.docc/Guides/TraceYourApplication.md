@@ -147,7 +147,8 @@ InstrumentationSystem.bootstrap(otel.tracer())
 
 #### Bootstrapping multiple instruments using MultiplexInstrument
 
-If you'd find yourself in need of using multiple instrumentation or tracer implementations you can group them in a `MultiplexInstrument` first, which you then pass along to the `bootstrap` method like this:
+If you'd find yourself in need of using multiple instrumentation implementations you can group them in a
+`MultiplexInstrument` first, which you then pass along to the `bootstrap` method like this:
 
 ```swift
 InstrumentationSystem.bootstrap(MultiplexInstrument([
@@ -156,7 +157,9 @@ InstrumentationSystem.bootstrap(MultiplexInstrument([
 ]))
 ```
 
-`MultiplexInstrument` will then call out to each instrument it has been initialized with.
+`MultiplexInstrument` will then call out to each instrument it has been initialized with. It creates spans in
+its first tracer only. To create spans in every tracer, bootstrap a ``MultiplexTracer`` instead. See
+<doc:TraceYourApplication#Use-more-than-one-tracer>.
 
 > Note: For scoped alternatives, such as per-test or per-subsystem tracers, use ``withTracer(_:_:)-mixl``. See
 > [Scoping a tracer with withTracer](#Scope-a-tracer-using-withTracer).
@@ -488,186 +491,55 @@ install a `MultiplexInstrument` at `InstrumentationSystem/bootstrap(_:)` instead
 InstrumentationSystem.bootstrap(MultiplexInstrument([OTelTracer(configuration: config), myPropagator]))
 ```
 
-To record spans in more than one tracer, see [Record spans in more than one tracer](#Record-spans-in-more-than-one-tracer).
+To record spans in more than one tracer, see [Use more than one tracer](#Use-more-than-one-tracer).
 
 > Important: `withTracer(_:_:)` scopes the active *instrument*, not trace *context*. `ServiceContext`
 > propagates separately, through `ServiceContext.withValue` and `inject` / `extract`, and needs the same
 > manual re-establishment at those same boundaries. See <doc:InstrumentYourLibrary> for context propagation.
 
-### Record spans in more than one tracer
+### Use more than one tracer
 
-Instrument your code once, and let several tracers record the same spans. `withTracer(extraRecording:)` keeps the active
-instrument and adds tracers that record in addition to it:
+A `MultiplexTracer` wraps a list of tracers and acts as one tracer. Install it like any tracer, with
+``withTracer(_:_:)-mixl`` or `InstrumentationSystem/bootstrap(_:)`:
 
 ```swift
-await withTracer(extraRecording: [fileTracer]) {
-    await app.run()   // every span goes to the active tracer and to `fileTracer`
+InstrumentationSystem.bootstrap(MultiplexTracer([otelTracer, xrayTracer]))   // every span goes to both tracers
+```
+
+To combine several tracers with propagators, put the `MultiplexTracer` inside a `MultiplexInstrument`:
+
+```swift
+InstrumentationSystem.bootstrap(MultiplexInstrument([
+    MultiplexTracer([otelTracer, xrayTracer]),
+    myPropagator,
+]))
+```
+
+`withSpan` creates spans in both tracers. `inject` and `extract` run on both tracers and on `myPropagator`.
+
+To add a tracer to the active one for a scope, put both in the list. If the application bootstraps a
+`MultiplexInstrument`, `InstrumentationSystem/tracer` is the first tracer of that instrument. ``withTracer(_:_:)-mixl``
+replaces the whole active instrument, so the other members of the `MultiplexInstrument` are not part of the scope:
+
+```swift
+await withTracer(MultiplexTracer([InstrumentationSystem.tracer, frameworkTracer])) {
+    await handle(request)
 }
 ```
 
-`withTracer(_:extraRecording:)` also sets the tracer that propagates, and replaces the active instrument:
+The tracers run in list order. Each tracer receives the context that the tracers before it produced, and the context it
+returns is merged into that context. `inject` and `extract` run on every tracer, so each tracer writes its own context
+into the carrier.
 
-```swift
-await withTracer(otelTracer, extraRecording: [fileTracer]) {
-    await app.run()
-}
-```
+Tracers are expected to use their own context keys, carrier keys, and log metadata names. If two tracers share one, the
+later tracer wins. In a `MultiplexTracer`, a tracer can add or replace an entry of the context, but it can't remove one.
+`MultiplexInstrument` passes one context through its members, so a member can remove an entry there.
 
-The propagating tracer injects, extracts and records. A tracer in `extraRecording` only records. It keeps its own
-trace and span IDs, and each of its spans links to the propagating tracer's span for the same operation.
+Do not put a tracer in the list twice, or inside a nested `MultiplexTracer` that the list already covers. It creates
+two spans for each operation. `forceFlush()` runs on the tracers one after the other, in list order.
 
-#### Send a reduced view to another destination
-
-Each tracer can send a different view of the same spans. For example, an internal backend gets every attribute, and an
-external one gets spans with sensitive data removed. A tracer that wraps another tracer and rewrites what it forwards
-does that, and the code that creates spans doesn't change:
-
-```swift
-struct SpanRedaction: Sendable {
-    /// Returns the attribute to record, or `nil` to drop it.
-    var attribute: @Sendable (String, SpanAttribute) -> SpanAttribute? = { $1 }
-    var statusMessage: @Sendable (String) -> String = { $0 }
-    var error: @Sendable (Error) -> Error = { $0 }
-
-    func apply(_ attributes: SpanAttributes, existing: SpanAttributes = [:]) -> SpanAttributes {
-        var result = SpanAttributes()
-        attributes.forEach { name, value in
-            if existing.get(name) == value {
-                result.set(name, value: value)  // The wrapped span already has this value, rewritten earlier.
-            } else if let rewritten = self.attribute(name, value) {
-                result.set(name, value: rewritten)
-            }
-        }
-        return result
-    }
-}
-
-struct TransformingTracer<Base: Tracer>: Tracer {
-    typealias Span = TransformingSpan<Base.Span>
-    let base: Base
-    let redaction: SpanRedaction
-
-    func startSpan<Instant: TracerInstant>(
-        _ operationName: String,
-        context: @autoclosure () -> InstrumentationContext,
-        ofKind kind: SpanKind,
-        at instant: @autoclosure () -> Instant,
-        function: String,
-        file fileID: String,
-        line: UInt
-    ) -> TransformingSpan<Base.Span> {
-        let span = self.base.startSpan(
-            operationName,
-            context: context(),
-            ofKind: kind,
-            at: instant(),
-            function: function,
-            file: fileID,
-            line: line
-        )
-        return TransformingSpan(base: span, redaction: self.redaction)
-    }
-
-    func activeSpan(identifiedBy context: InstrumentationContext) -> TransformingSpan<Base.Span>? {
-        self.base.activeSpan(identifiedBy: context).map { TransformingSpan(base: $0, redaction: self.redaction) }
-    }
-
-    func forceFlush() { self.base.forceFlush() }
-
-    func inject<Carrier, Inject: Injector>(
-        _ context: InstrumentationContext,
-        into carrier: inout Carrier,
-        using injector: Inject
-    ) where Inject.Carrier == Carrier {
-        self.base.inject(context, into: &carrier, using: injector)
-    }
-
-    func extract<Carrier, Extract: Extractor>(
-        _ carrier: Carrier,
-        into context: inout InstrumentationContext,
-        using extractor: Extract
-    ) where Extract.Carrier == Carrier {
-        self.base.extract(carrier, into: &context, using: extractor)
-    }
-}
-
-struct TransformingSpan<Base: Span>: Span {
-    let base: Base
-    let redaction: SpanRedaction
-
-    var context: InstrumentationContext { self.base.context }
-    var isRecording: Bool { self.base.isRecording }
-
-    var operationName: String {
-        get { self.base.operationName }
-        nonmutating set { self.base.operationName = newValue }
-    }
-
-    var attributes: SpanAttributes {
-        get { self.base.attributes }
-        nonmutating set {
-            self.base.attributes = self.redaction.apply(newValue, existing: self.base.attributes)
-        }
-    }
-
-    func setStatus(_ status: SpanStatus) {
-        let message = status.message.map(self.redaction.statusMessage)
-        self.base.setStatus(SpanStatus(code: status.code, message: message))
-    }
-
-    func addEvent(_ event: SpanEvent) {
-        var event = event
-        event.attributes = self.redaction.apply(event.attributes)
-        self.base.addEvent(event)
-    }
-
-    func addLink(_ link: SpanLink) {
-        self.base.addLink(SpanLink(context: link.context, attributes: self.redaction.apply(link.attributes)))
-    }
-
-    func recordError<Instant: TracerInstant>(
-        _ error: Error,
-        attributes: SpanAttributes,
-        at instant: @autoclosure () -> Instant
-    ) {
-        self.base.recordError(
-            self.redaction.error(error),
-            attributes: self.redaction.apply(attributes),
-            at: instant()
-        )
-    }
-
-    func end<Instant: TracerInstant>(at instant: @autoclosure () -> Instant) {
-        self.base.end(at: instant())
-    }
-}
-```
-
-Give the wrapper the tracer for the external destination, and add it next to the internal tracer:
-
-```swift
-var redaction = SpanRedaction()
-redaction.attribute = { name, value in
-    if name == "user.email" { return nil }
-    if name == "user.id" { return .string("hashed") }
-    return value
-}
-redaction.error = { _ in RedactedError() }
-redaction.statusMessage = { _ in "redacted" }
-
-await withTracer(internalTracer, extraRecording: [TransformingTracer(base: externalTracer, redaction: redaction)]) {
-    await app.run()
-}
-```
-
-Keep these points in mind:
-
-- The two destinations have different trace and span IDs. The external span has a link to the internal span, and the
-  link holds the internal IDs.
-- Cover every place where data leaves a span. The example rewrites attributes, including those of events and links,
-  errors and status messages. It doesn't rewrite operation names or link contexts.
-- Only the tracer you pass as the first argument injects and extracts. The wrapper's own `inject` and `extract` are not
-  called.
+To send a different set of tracers' context to one service, inject with a `MultiplexTracer` that wraps only those
+tracers. A ``withTracer(_:_:)-mixl`` scope around the call also limits the spans that start inside it to those tracers.
 
 ### Integrations
 
