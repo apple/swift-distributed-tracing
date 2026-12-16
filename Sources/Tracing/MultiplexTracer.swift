@@ -14,10 +14,10 @@
 
 /// A ``Tracer`` that creates a span in every tracer of a list, and propagates through every tracer of the list.
 ///
-/// Each tracer is expected to keep its own context under its own ``InstrumentationContextKey``s. The tracers run in
-/// list order. A tracer receives the context that the tracers before it produced, and the context it returns is merged
-/// into that context. A tracer can add or replace an entry, but it can't remove one. If two tracers use the same key,
-/// the value of the later tracer wins.
+/// Each tracer is expected to keep its own context under its own `InstrumentationContextKey` types. The tracers run
+/// in list order. A tracer receives the context that the tracers before it produced, and the context it returns is
+/// merged into that context. A tracer can add or replace an entry, but it can't remove one. If two tracers use the same
+/// key, the value of the later tracer wins.
 ///
 /// `inject` and `extract` run on every tracer in list order. If two tracers write the same carrier key, the later
 /// tracer wins. A tracer that is in the list twice, directly or inside another `MultiplexTracer`, creates two spans for
