@@ -27,7 +27,7 @@ There are two ways to set up instrumentation:
   used for the app's whole lifetime.
 
 > Note: Since instrumenting an **application** in practice will always need to pull in an existing tracer implementation,
-> in this guide we'll use the community maintained [`swift-otel`](https://github.com/slashmo/swift-otel) 
+> in this guide we'll use the community maintained [`swift-otel`](https://github.com/swift-otel/swift-otel)
 > tracer, as an example of how you'd start using tracing in your real applications.
 > 
 > If you'd rather implement your own tracer, refer to <doc:ImplementATracer>.
@@ -36,13 +36,13 @@ Once you have selected an implementation, add it as a dependency to your `Packag
 
 ```swift
 // Depend on the instrumentation library, e.g. swift-otel:
-.package(url: "https://github.com/slashmo/swift-otel.git", from: "<latest-version>"),
+.package(url: "https://github.com/swift-otel/swift-otel.git", from: "<latest-version>"),
 
 // This will automatically include a dependency on the swift-distributed-tracing API:
 // .package(url: "https://github.com/apple/swift-distributed-tracing.git", from: "1.0.0"),
 ```
 
-Next, add the dependency to your application target. You should follow the [instructions available in the package's README](https://github.com/slashmo/swift-otel) if unsure how to do this.
+Next, add the dependency to your application target. You should follow the [instructions available in the package's README](https://github.com/swift-otel/swift-otel) if unsure how to do this.
 
 ### Bootstrapping the Tracer
 
@@ -528,7 +528,7 @@ Often times writing such provider by hand will not be necessary since the tracer
 ```
 import Logging
 import Tracing
-import OpenTelemetry // https://github.com/slashmo/swift-otel
+import OpenTelemetry // https://github.com/swift-otel/swift-otel
 
 LoggingSystem.bootstrap(
     StreamLogHandler.standardOutput,

@@ -25,7 +25,7 @@ let package = Package(
     ],
     dependencies: [
         // This example uses the following tracer implementation:
-        .package(url: "https://github.com/slashmo/swift-otel", .branch("main")),
+        .package(url: "https://github.com/swift-otel/swift-otel", .branch("main")),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
     ],
     targets: [
