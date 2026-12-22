@@ -41,6 +41,62 @@ struct InstrumentationContextTests {
         #expect(context[SecondTestKey.self] == 42.0)
     }
 
+    @Test("merge adds the entries of the other context and keeps the existing ones")
+    func mergeAddsAndKeepsEntries() {
+        var context = InstrumentationContext.topLevel
+        context[FirstTestKey.self] = 42
+
+        var other = InstrumentationContext.topLevel
+        other[SecondTestKey.self] = 42.0
+
+        context.merge(other)
+
+        #expect(context.count == 2)
+        #expect(context[FirstTestKey.self] == 42)
+        #expect(context[SecondTestKey.self] == 42.0)
+        #expect(other.count == 1)
+    }
+
+    @Test("merge replaces an existing entry with the entry of the other context")
+    func mergeReplacesExistingEntry() {
+        var context = InstrumentationContext.topLevel
+        context[FirstTestKey.self] = 1
+        context[SecondTestKey.self] = 1.0
+
+        var other = InstrumentationContext.topLevel
+        other[FirstTestKey.self] = 2
+
+        context.merge(other)
+
+        #expect(context[FirstTestKey.self] == 2)
+        #expect(context[SecondTestKey.self] == 1.0)
+    }
+
+    @Test("merge with an empty context changes nothing")
+    func mergeWithEmptyContext() {
+        var context = InstrumentationContext.topLevel
+        context[FirstTestKey.self] = 42
+
+        context.merge(.topLevel)
+
+        #expect(context.count == 1)
+        #expect(context[FirstTestKey.self] == 42)
+    }
+
+    @Test("merging returns a new context and leaves the original unchanged")
+    func mergingReturnsNewContext() {
+        var context = InstrumentationContext.topLevel
+        context[FirstTestKey.self] = 1
+
+        var other = InstrumentationContext.topLevel
+        other[SecondTestKey.self] = 2.0
+
+        let merged = context.merging(other)
+
+        #expect(merged.count == 2)
+        #expect(context.count == 1)
+    }
+
     @Test("InstrumentationContext forEach iterates over all context items")
     func forEachIteratesOverAllInstrumentationContextItems() {
         var context = InstrumentationContext.topLevel

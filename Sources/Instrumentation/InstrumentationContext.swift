@@ -246,6 +246,32 @@ extension InstrumentationContext {
     }
 }
 
+// MARK: - Merging InstrumentationContext
+
+extension InstrumentationContext {
+    /// Merges the entries of another context into this context.
+    ///
+    /// An entry of `other` replaces the entry with the same key in this context. Entries that only this context has
+    /// stay as they are.
+    ///
+    /// - Parameter other: The context whose entries to add.
+    package mutating func merge(_ other: InstrumentationContext) {
+        self._storage.merge(other._storage) { _, replacement in replacement }
+    }
+
+    /// Returns a context with the entries of another context merged into this context.
+    ///
+    /// An entry of `other` replaces the entry with the same key in this context.
+    ///
+    /// - Parameter other: The context whose entries to add.
+    /// - Returns: A new context. This context is unchanged.
+    package func merging(_ other: InstrumentationContext) -> InstrumentationContext {
+        var result = self
+        result.merge(other)
+        return result
+    }
+}
+
 // MARK: - Propagating InstrumentationContext
 
 @available(macOS 10.15, iOS 13.0, watchOS 6.0, tvOS 13.0, *)

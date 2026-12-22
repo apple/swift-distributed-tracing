@@ -46,4 +46,5 @@ If you have any questions, ask in an issue on GitHub.
 
 - <doc:SDT-0001-task-local-tracer>
 - <doc:SDT-0002-move-service-context-into-tracing>
+- <doc:SDT-0003-multiplexing-tracers>
 - <doc:SDT-NNNN>
