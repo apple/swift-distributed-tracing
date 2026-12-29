@@ -103,6 +103,13 @@ public protocol Span: Sendable {
     }
 
     /// A Boolean value that indicates whether the span is recording information such as events, attributes, status, and so on.
+    ///
+    /// Check this property before doing expensive work solely to populate the span,
+    /// such as formatting a large diagnostic message. When it is `false`, the span
+    /// can discard updates. You can still use its context to propagate the trace.
+    ///
+    /// A recording span can collect information without exporting it. The tracer
+    /// decides which spans it exports.
     var isRecording: Bool { get }
 
     /// Add a link to the span.
