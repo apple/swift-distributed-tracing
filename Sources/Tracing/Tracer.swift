@@ -142,7 +142,7 @@ public func startSpan(
 ) -> any Span {
     // Effectively these end up calling the same method, however
     // we try to not use the deprecated methods ourselves anyway
-    InstrumentationSystem.tracer.startAnySpan(
+    InstrumentationSystem.legacyTracer.startAnySpan(
         operationName,
         at: instant(),
         context: context(),

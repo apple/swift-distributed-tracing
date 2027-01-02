@@ -247,6 +247,68 @@ struct GlobalTracingInstrumentationSystemTests {
         #expect(recorded9.operationName == "withSpan-async-instant-isolation-alt")
         #expect(recorded9.kind == .consumer)
     }
+
+    @Test("Every startSpan overload uses a tracer that only implements LegacyTracer")
+    func startSpanWithLegacyOnlyTracer() {
+        // Clean state before test
+        InstrumentationSystem.bootstrapInternal(nil)
+        defer { InstrumentationSystem.bootstrapInternal(nil) }
+
+        let tracer = TestTracer()
+        InstrumentationSystem.bootstrapInternal(LegacyOnlyTracer(upstream: tracer))
+
+        let instant = DefaultTracerClock.now
+        startSpan("default-instant", ofKind: .server).end()
+        startSpan("instant-first", at: instant, ofKind: .server).end()
+        startSpan("instant-last", ofKind: .server, at: instant).end()
+
+        #expect(tracer.spans.map(\.operationName) == ["default-instant", "instant-first", "instant-last"])
+        #expect(tracer.spans.last?.kind == .server)
+        #expect(tracer.spans.last?.startTimestampNanosSinceEpoch == instant.nanosecondsSinceEpoch)
+    }
+}
+
+/// A tracer that implements `LegacyTracer` but not `Tracer`.
+private struct LegacyOnlyTracer: LegacyTracer {
+    let upstream: TestTracer
+
+    func startAnySpan<Instant: TracerInstant>(
+        _ operationName: String,
+        context: @autoclosure () -> InstrumentationContext,
+        ofKind kind: SpanKind,
+        at instant: @autoclosure () -> Instant,
+        function: String,
+        file fileID: String,
+        line: UInt
+    ) -> any Tracing.Span {
+        self.upstream.startAnySpan(
+            operationName,
+            context: context(),
+            ofKind: kind,
+            at: instant(),
+            function: function,
+            file: fileID,
+            line: line
+        )
+    }
+
+    func forceFlush() {
+        self.upstream.forceFlush()
+    }
+
+    func extract<Carrier, Extract>(
+        _ carrier: Carrier,
+        into context: inout InstrumentationContext,
+        using extractor: Extract
+    )
+    where Extract: Extractor, Carrier == Extract.Carrier {
+        self.upstream.extract(carrier, into: &context, using: extractor)
+    }
+
+    func inject<Carrier, Inject>(_ context: InstrumentationContext, into carrier: inout Carrier, using injector: Inject)
+    where Inject: Injector, Carrier == Inject.Carrier {
+        self.upstream.inject(context, into: &carrier, using: injector)
+    }
 }
 
 // Test context key for verification
