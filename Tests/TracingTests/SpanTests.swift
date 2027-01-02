@@ -191,6 +191,29 @@ struct SpanTests {
         #expect(attributes.sampleHttp.floatsArray == [])
     }
 
+    @Test("SpanAttributes stores arrays of custom types by the attributes of their elements")
+    func spanAttributesStoresCustomArraysByElementAttribute() {
+        var attributes: SpanAttributes = [:]
+
+        attributes["methods"] = [HTTPMethod.get, .post]
+        #expect(attributes.get("methods") == .stringArray(["GET", "POST"]))
+
+        attributes["strings"] = [SpanAttribute.string("a"), .string("b")]
+        attributes["int64s"] = [SpanAttribute.int64(1), .int64(2)]
+        attributes["int32s"] = [SpanAttribute.int32(1), .int32(2)]
+        attributes["doubles"] = [SpanAttribute.double(1), .double(2.5)]
+        attributes["bools"] = [SpanAttribute.bool(true), .bool(false)]
+        #expect(attributes.get("strings") == .stringArray(["a", "b"]))
+        #expect(attributes.get("int64s") == .int64Array([1, 2]))
+        #expect(attributes.get("int32s") == .int32Array([1, 2]))
+        #expect(attributes.get("doubles") == .doubleArray([1, 2.5]))
+        #expect(attributes.get("bools") == .boolArray([true, false]))
+
+        // Attribute arrays are homogeneous, so mixed values are stored as string-convertible values.
+        attributes["mixed"] = [SpanAttribute.string("a"), .int64(1)]
+        #expect(attributes.get("mixed") == .stringConvertibleArray(["a", Int64(1)]))
+    }
+
     @Test("SpanAttributes reads back a Float stored with a typed key")
     func spanAttributesReadsBackTypedFloat() {
         var attributes: SpanAttributes = [:]
@@ -407,6 +430,15 @@ package struct HTTPAttributes: SpanAttributeNamespace {
         package var customType: Key<CustomAttributeValue> {
             "http.custom_value"
         }
+    }
+}
+
+private enum HTTPMethod: String, SpanAttributeConvertible {
+    case get = "GET"
+    case post = "POST"
+
+    func toSpanAttribute() -> SpanAttribute {
+        .string(self.rawValue)
     }
 }
 

@@ -584,6 +584,22 @@ extension Array: SpanAttributeConvertible where Element: SpanAttributeConvertibl
         } else if let value = self as? [CustomStringConvertible & Sendable] {
             return .stringConvertibleArray(value)
         }
+
+        // Other element types only define how they convert to an attribute, so build the array from those values.
+        let values = self.map { $0.toSpanAttribute().anyValue }
+        if let values = values as? [String] {
+            return .stringArray(values)
+        } else if let values = values as? [Int64] {
+            return .int64Array(values)
+        } else if let values = values as? [Int32] {
+            return .int32Array(values)
+        } else if let values = values as? [Double] {
+            return .doubleArray(values)
+        } else if let values = values as? [Bool] {
+            return .boolArray(values)
+        } else if let values = values as? [CustomStringConvertible & Sendable] {
+            return .stringConvertibleArray(values)
+        }
         fatalError("Not supported SpanAttribute array type: \(type(of: self))")
     }
 }
